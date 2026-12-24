@@ -10,6 +10,10 @@ struct EQEditorView: View {
     @State private var selectedBand: EQBand.ID?
     @State private var isImporting = false
     @AppStorage("showSpectrum") private var showsSpectrum = true
+    @State private var isWindowVisible = false
+
+    /// 視窗關閉後 view 仍然存在，所以要連同視窗是否看得見一起判斷。
+    private var isSpectrumActive: Bool { showsSpectrum && isWindowVisible }
 
     /// 曲線依實際輸出的取樣率計算；還沒有管線時用最常見的 48 kHz。
     private var sampleRate: Double {
@@ -21,12 +25,15 @@ struct EQEditorView: View {
         VStack(alignment: .leading, spacing: 14) {
             header
 
-            EQCurveView(sampleRate: sampleRate, selectedBand: $selectedBand, showsSpectrum: showsSpectrum)
+            EQCurveView(
+                sampleRate: sampleRate, selectedBand: $selectedBand,
+                showsSpectrum: showsSpectrum, isPaused: !isWindowVisible
+            )
                 .frame(height: 260)
                 .opacity(equalizer.settings.isBypassed ? 0.45 : 1)
-                .onAppear { engine.setSpectrumEnabled(showsSpectrum) }
+                .onAppear { engine.setSpectrumEnabled(isSpectrumActive) }
                 .onDisappear { engine.setSpectrumEnabled(false) }
-                .onChange(of: showsSpectrum) { _, show in engine.setSpectrumEnabled(show) }
+                .onChange(of: isSpectrumActive) { _, active in engine.setSpectrumEnabled(active) }
 
             HStack {
                 Text("拖曳控制點調整頻率與增益 · 按住 Shift 微調 · 雙擊將增益歸零")
@@ -48,6 +55,7 @@ struct EQEditorView: View {
         .padding(18)
         .frame(width: 700)
         .fixedSize(horizontal: false, vertical: true)
+        .trackWindowVisibility($isWindowVisible)
     }
 
     private var header: some View {

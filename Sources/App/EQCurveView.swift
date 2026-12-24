@@ -10,6 +10,8 @@ struct EQCurveView: View {
     @Binding var selectedBand: EQBand.ID?
     /// 是否在曲線後面畫即時頻譜。
     var showsSpectrum = false
+    /// 暫停頻譜的即時更新（視窗看不見時），曲線本身照常顯示。
+    var isPaused = false
 
     /// 頻譜的平滑狀態要跨畫面保留，但改變時不需要重畫 view，所以用參考型別放在 @State 裡。
     @State private var spectrum = SpectrumDisplay()
@@ -26,8 +28,8 @@ struct EQCurveView: View {
         GeometryReader { geometry in
             let layout = Layout(size: geometry.size)
             ZStack(alignment: .topLeading) {
-                // 顯示頻譜時每秒重畫約 30 次；不顯示時暫停，不佔運算。
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !showsSpectrum)) { _ in
+                // 顯示頻譜時每秒重畫約 30 次；不顯示或視窗看不見時暫停，不佔運算。
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !showsSpectrum || isPaused)) { _ in
                     Canvas { context, _ in
                         drawGrid(in: &context, layout: layout)
                         if showsSpectrum {

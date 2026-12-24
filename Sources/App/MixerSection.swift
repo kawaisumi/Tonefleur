@@ -5,6 +5,7 @@ import SwiftUI
 /// 依 App 的混音器：每個正在使用音訊的 App 一列，最後一列是「系統音效與其他」。
 struct MixerSection: View {
     @EnvironmentObject private var mixer: MixerController
+    @State private var isWindowVisible = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -34,8 +35,8 @@ struct MixerSection: View {
                 .help("清除所有 App 的指定裝置，全部改回跟隨系統預設輸出。各 App 的音量與靜音不受影響。")
             }
 
-            // 只有 Popover 開著時這個 view 才存在，所以收起來時不會輪詢電平。
-            TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+            // Popover 收起來時這個 view 仍然存在，要自己暫停，否則會一直在背景重畫電平。
+            TimelineView(.animation(minimumInterval: 0.1, paused: !isWindowVisible)) { _ in
                 let peaks = mixer.readPeaks()
                 // App 很多時只讓清單捲動，其他區塊保持在原位。
                 ScrollView {
@@ -51,6 +52,7 @@ struct MixerSection: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .trackWindowVisibility($isWindowVisible)
     }
 
     private func peak(for channel: MixerChannel, in peaks: [Float]) -> Float {
