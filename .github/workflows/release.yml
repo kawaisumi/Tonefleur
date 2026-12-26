@@ -1,0 +1,147 @@
+# 推送版本 tag（例如 v1.0.2）時：測試與打包 → 等待核准 → 簽章 → 建立 Release → 更新 appcast.xml。
+# appcast.xml 一更新，已安裝的人就會收到通知，所以一定放在最後。
+name: 發佈
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# 一次只發佈一個版本，避免同時修改 appcast.xml。
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: 簽章與發佈
+    needs: build
+    runs-on: xcode-27
+    timeout-minutes: 20
+    # 密鑰只存在這個 environment 裡，要有人核准才會執行。
+    environment: release
+    permissions:
+      contents: write
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      TAG: ${{ github.ref_name }}
+      # 「SoundDeck Dev」憑證的 SHA-1（公開資訊，任何人都能從 App 讀出）。
+      # 換了憑證，使用者更新後要重新允許錄音權限，所以不符就中止。
+      CERT_SHA1: fcb4ad2d6390fcce15d0e7bd6d7e5da2406ea7b8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 檢查版本
+        run: |
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+          if [ "$TAG" != "v$VERSION" ]; then
+              echo "::error::tag 是 ${TAG}，但 Info.plist 的版本是 ${VERSION}。"
+              exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+              echo "::error::${TAG} 不在 main 上，請先推送 main。"
+              exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          # 以 main 上最新的 appcast.xml 為準，在它上面加入這個版本。
+          git show origin/main:appcast.xml > appcast.xml
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Tonefleur-unsigned
+          path: artifact
+
+      - name: 準備 App 與 Sparkle 工具
+        run: |
+          mkdir -p build
+          tar -xzf artifact/Tonefleur.app.tar.gz -C build
+          swift package resolve
+
+      - name: 替 App 簽章
+        env:
+          SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          P12="$RUNNER_TEMP/signing.p12"
+          trap 'rm -f "$P12"; security delete-keychain "$KEYCHAIN" 2>/dev/null || true' EXIT
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          printf '%s' "$SIGNING_CERT_P12" | base64 -D > "$P12"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$P12" -k "$KEYCHAIN" -P "$SIGNING_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          unset SIGNING_CERT_P12 SIGNING_CERT_PASSWORD
+
+          # 直接用憑證的 SHA-1 指定：找不到這張憑證時會失敗，不會改用 ad-hoc 簽章。
+          TONEFLEUR_SIGN_IDENTITY="$CERT_SHA1" ./Scripts/sign.sh
+          codesign --verify --deep --strict \
+              -R="identifier \"local.sounddeck.app\" and certificate leaf = H\"$CERT_SHA1\"" \
+              build/Tonefleur.app
+
+      - name: 打包並替更新檔簽章
+        env:
+          TONEFLEUR_ED_PRIVATE_KEY: ${{ secrets.TONEFLEUR_ED_PRIVATE_KEY }}
+          TONEFLEUR_SKIP_BUILD: "1"
+          TONEFLEUR_GITHUB_REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$TONEFLEUR_ED_PRIVATE_KEY" ]; then
+              echo "::error::release environment 沒有設定 TONEFLEUR_ED_PRIVATE_KEY。"
+              exit 1
+          fi
+          ./Scripts/release.sh
+
+      - name: 建立 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DMG="build/Tonefleur-${VERSION}.dmg"
+          NOTES="SHA-256: \`$(shasum -a 256 "$DMG" | cut -d' ' -f1)\`"
+          # 重跑失敗的流程時 Release 可能已經存在。appcast.xml 還沒更新，換掉 dmg 是安全的。
+          if gh release view "$TAG" > /dev/null 2>&1; then
+              gh release upload "$TAG" "$DMG" --clobber
+              gh release edit "$TAG" --notes "$NOTES"
+          else
+              gh release create "$TAG" "$DMG" --verify-tag --title "Tonefleur ${VERSION}" \
+                  --notes "$NOTES" --generate-notes
+          fi
+
+      - name: 確認 dmg 可以下載
+        run: |
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
+              --output "$RUNNER_TEMP/download.dmg" \
+              "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/Tonefleur-${VERSION}.dmg"
+          cmp "$RUNNER_TEMP/download.dmg" "build/Tonefleur-${VERSION}.dmg"
+
+      - name: 更新 main 的 appcast.xml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp appcast.xml "$RUNNER_TEMP/appcast.xml"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
+          # 期間 main 可能有新的 commit，推送被拒時重新取得再試。
+          for ATTEMPT in 1 2 3; do
+              git fetch origin main
+              git checkout --force --detach origin/main
+              cp "$RUNNER_TEMP/appcast.xml" appcast.xml
+              git add appcast.xml
+              git commit -m "更新 appcast.xml：${VERSION}"
+              if git push origin HEAD:main; then
+                  exit 0
+              fi
+              sleep 5
+          done
+          echo "::error::無法推送 appcast.xml，已安裝的人還不會收到更新。"
+          exit 1

@@ -5,9 +5,16 @@
 # 先用 ./Scripts/set-version.sh 設定好版本號再執行。腳本不會上傳任何東西，
 # 最後會列出要手動完成的步驟（建立 GitHub Release、上傳 dmg、推送 appcast.xml）。
 #
+# 平常不需要手動執行：推送版本 tag 後，.github/workflows/release.yml 會執行它並完成發佈。
+# 更新私鑰預設從鑰匙圈讀取；有環境變數 TONEFLEUR_ED_PRIVATE_KEY 時改用它（自動發佈用）。
+#
 # GitHub repo 預設是 kawaisumi/Tonefleur，可以用環境變數 TONEFLEUR_GITHUB_REPO 改成別的。
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# 先收進一般變數，不讓後面執行的其他程式從環境變數讀到私鑰。
+ED_PRIVATE_KEY="${TONEFLEUR_ED_PRIVATE_KEY:-}"
+unset TONEFLEUR_ED_PRIVATE_KEY
 
 REPO="${TONEFLEUR_GITHUB_REPO:-kawaisumi/Tonefleur}"
 PLIST="Resources/Info.plist"
@@ -31,7 +38,15 @@ fi
 
 DMG="build/Tonefleur-${VERSION}.dmg"
 # 輸出像：sparkle:edSignature="..." length="12345"
-SIGNATURE_ATTRIBUTES="$("$BIN/sign_update" "$DMG")"
+if [ -n "$ED_PRIVATE_KEY" ]; then
+    SIGNATURE_ATTRIBUTES="$(printf '%s\n' "$ED_PRIVATE_KEY" | "$BIN/sign_update" --ed-key-file - "$DMG")"
+else
+    SIGNATURE_ATTRIBUTES="$("$BIN/sign_update" "$DMG")"
+fi
+# 用 App 內建的公鑰驗證一次：私鑰不對的話，已安裝的 App 會拒絕這個更新。
+ED_SIGNATURE="$(printf '%s' "$SIGNATURE_ATTRIBUTES" | sed -n 's/.*edSignature="\([^"]*\)".*/\1/p')"
+swift Scripts/verify-update.swift "$DMG" "$ED_SIGNATURE" "$PUBLIC_KEY"
+
 URL="https://github.com/${REPO}/releases/download/v${VERSION}/Tonefleur-${VERSION}.dmg"
 NOTES="https://github.com/${REPO}/releases/tag/v${VERSION}"
 
@@ -65,9 +80,16 @@ PYTHON
 
 SHA256="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
 
-cat <<STEPS
+echo
+echo "已產生 ${DMG}，並在 appcast.xml 加入 ${VERSION}（建置 ${BUILD}）。"
+echo "SHA-256: ${SHA256}"
 
-已產生 ${DMG}，並在 appcast.xml 加入 ${VERSION}（建置 ${BUILD}）。
+# 在 GitHub Actions 上，後續步驟由 release.yml 完成。
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    exit 0
+fi
+
+cat <<STEPS
 
 接下來請依序完成（順序很重要：要先讓 dmg 可以下載，再推送 appcast.xml，
 否則已安裝的人會收到更新通知卻下載失敗）：

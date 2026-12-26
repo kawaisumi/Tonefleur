@@ -1,0 +1,46 @@
+# 推到 main 或開 PR 時：單元測試 → 檢查翻譯 → 打包。
+# release.yml 也會呼叫這個流程，所以發佈的版本一定通過同樣的檢查。這裡不使用任何密鑰。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-package:
+    name: 測試與打包
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      # 和開發時使用的 Xcode 版本一致。
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 單元測試
+        run: swift test
+
+      - name: 檢查翻譯
+        run: python3 Scripts/check-localization.py
+
+      - name: 打包
+        run: |
+          ./Scripts/make-dmg.sh
+          # upload-artifact 不保留執行權限與符號連結，所以先包成 tar。
+          tar -czf build/Tonefleur.app.tar.gz -C build Tonefleur.app
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Tonefleur-unsigned
+          path: |
+            build/*.dmg
+            build/Tonefleur.app.tar.gz
+          if-no-files-found: error
+          retention-days: 14

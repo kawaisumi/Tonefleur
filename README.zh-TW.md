@@ -320,6 +320,7 @@ Tonefleur/
 |---|---|
 | `./Scripts/bundle.sh [release\|debug]` | 建置並組裝 `build/Tonefleur.app`。release 為 Apple 晶片＋Intel 的 universal 版本 |
 | `./Scripts/install.sh` | 建置、安裝到 `/Applications` 並啟動 |
+| `./Scripts/sign.sh` | 替 `build/Tonefleur.app` 簽章（`bundle.sh` 會自動呼叫） |
 | `./Scripts/make-dmg.sh` | 打包成 `build/Tonefleur-<版本>.dmg` |
 | `./Scripts/set-version.sh <版本號>` | 設定版本號，並把建置編號加一 |
 | `./Scripts/setup-updates.sh` | 建立自動更新用的簽章金鑰（只需執行一次） |
@@ -356,8 +357,15 @@ macOS 的錄音權限綁定程式簽章。沒有憑證時 `bundle.sh` 會用 ad-
 ### 發佈新版本
 
 1. 設定版本號：`./Scripts/set-version.sh 1.1.0`。版本號採「主版本.次版本.修正版本」：修正 bug 加最後一碼（1.0.0 → 1.0.1），新增功能加中間一碼（1.0.1 → 1.1.0）。腳本也會把內部建置編號加一。
-2. 執行 `./Scripts/release.sh`：打包 dmg、替它簽章、在 `appcast.xml` 加上這個版本，最後列出校驗碼。
-3. 依腳本列出的順序完成：commit 並打 tag → 推送 tag → 在 GitHub 建立 Release 並上傳 dmg →最後才推送 `main`。順序很重要：`appcast.xml` 一推上去，已安裝的人就會收到通知，這時 dmg 必須已經可以下載。
+2. commit、打 tag，一起推送：`git commit -am "發佈 1.1.0" && git tag v1.1.0 && git push origin main v1.1.0`。
+3. GitHub Actions 會測試並建置，接著等待核准。到 repo 的 **Actions** 頁面核准後，它會簽章、建立 Release、確認 dmg 可以下載，最後才更新 `main` 上的 `appcast.xml`；已安裝的人從這時開始收到更新通知。
+4. 執行 `git pull`，取回自動更新的 `appcast.xml`。需要的話，再到 Release 頁面補充更新說明。
+
+流程定義在 `.github/workflows/release.yml`。它需要名為 `release` 的 GitHub environment（限定 `v*` tag、需要核准），裡面有三個 secret：`SIGNING_CERT_P12`（base64 編碼的 `.p12`）、`SIGNING_CERT_PASSWORD`、`TONEFLEUR_ED_PRIVATE_KEY`。
+
+自動流程不能用時，可以改在本機執行 `./Scripts/release.sh`，再依它列出的順序手動完成。順序很重要：`appcast.xml` 一推上去，已安裝的人就會收到通知，這時 dmg 必須已經可以下載。手動發佈時，不要再核准同一個 tag 的自動流程。
+
+推到 `main` 或開 PR 時，`.github/workflows/ci.yml` 會自動執行單元測試、檢查翻譯並打包（未使用正式憑證，只供測試）。
 
 目前的版本號顯示在控制面板右下角「結束」按鈕的左邊；滑鼠停在上面會顯示建置編號。
 

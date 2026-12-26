@@ -320,6 +320,7 @@ Tonefleur/
 |---|---|
 | `./Scripts/bundle.sh [release\|debug]` | Build and assemble `build/Tonefleur.app`. Release builds are universal (Apple silicon + Intel) |
 | `./Scripts/install.sh` | Build, install to `/Applications` and launch |
+| `./Scripts/sign.sh` | Sign `build/Tonefleur.app` (called by `bundle.sh`) |
 | `./Scripts/make-dmg.sh` | Package `build/Tonefleur-<version>.dmg` |
 | `./Scripts/set-version.sh <version>` | Set the version and bump the build number |
 | `./Scripts/setup-updates.sh` | Create the auto-update signing key (run once) |
@@ -356,8 +357,15 @@ It creates the private key in the login keychain and writes the public key into 
 ### Releasing a new version
 
 1. Set the version: `./Scripts/set-version.sh 1.1.0`. Versions are major.minor.patch: bump the last number for bug fixes (1.0.0 → 1.0.1) and the middle one for new features (1.0.1 → 1.1.0). The script also bumps the build number.
-2. Run `./Scripts/release.sh`: it packages the DMG, signs it, adds the version to `appcast.xml` and prints the checksum.
-3. Follow the steps it prints, in order: commit and tag → push the tag → create the GitHub release and upload the DMG → push `main` last. The order matters: as soon as `appcast.xml` is pushed, existing users get notified, so the DMG must already be downloadable.
+2. Commit, tag and push both: `git commit -am "Release 1.1.0" && git tag v1.1.0 && git push origin main v1.1.0`.
+3. GitHub Actions tests and builds the app, then waits for approval. Once you approve it on the repo's **Actions** page, it signs the app, creates the release, checks that the DMG can be downloaded, and only then updates `appcast.xml` on `main`, which is when existing users start getting notified.
+4. Run `git pull` to get the updated `appcast.xml`. Edit the release notes on the release page if needed.
+
+The pipeline is defined in `.github/workflows/release.yml`. It needs a GitHub environment named `release` (limited to `v*` tags, approval required) with three secrets: `SIGNING_CERT_P12` (the `.p12`, base64-encoded), `SIGNING_CERT_PASSWORD` and `TONEFLEUR_ED_PRIVATE_KEY`.
+
+If the pipeline is unavailable, run `./Scripts/release.sh` locally and follow the steps it prints, in order. The order matters: as soon as `appcast.xml` is pushed, existing users get notified, so the DMG must already be downloadable. If you release by hand, don't approve the automated run for the same tag.
+
+On every push to `main` and every pull request, `.github/workflows/ci.yml` runs the unit tests, checks translations and packages the app (not signed with the release certificate, for testing only).
 
 The current version is shown at the bottom right of the panel, left of **Quit**; hover over it to see the build number.
 
